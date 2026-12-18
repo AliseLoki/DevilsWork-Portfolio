@@ -7,32 +7,43 @@ namespace Assets.MyLearnProject.Scripts
 {
     public class Player : MonoBehaviour
     {
-        private static readonly int IsAttackingHash = Animator.StringToHash("IsAttacking");
-        private static readonly int IsWalkingHash = Animator.StringToHash("IsWalking");
         [SerializeField] private InputAction _moveAction;
-
         [SerializeField] private Animator _animator;
-        [SerializeField] private float _moveSpeed = 5;
+        [SerializeField] private AnimationClip _attackClip;
+        [SerializeField] private AudioSystem _audioSystem;
+        [SerializeField] private ParticleSystem _particleSystem;
+
+        [SerializeField] private float _baseSpeed = 5f;
         [SerializeField] private float _turnSpeed = 30;
-        [SerializeField] private float _leftBound = 24;
-        [SerializeField] private float _forwardBound = 10;
+        [SerializeField] private float _xBound = 24;
+        [SerializeField] private float _zBound = 10;
         [SerializeField] private int _speedModifier = 2;
         [SerializeField] private int _speedUpDuration = 5;
-        [SerializeField] private float _animationDuration =1.17f;
-
-        [SerializeField] private AudioSource _audio;
-        [SerializeField] private AudioClip _hitAudio;
-        [SerializeField] private AudioClip _popUpAudio;
-
+      
+        private float _moveSpeed;
         private bool _isAttacking;
-        private Coroutine _speedUpRoutine;
 
-        public event Action ScullIsPicked;
+        private Coroutine _speedUpRoutine;
+        private PlayerAnimator _playerAnimator;
+
+        public event Action SkullIsPicked;
         public event Action HeartIsPicked;
+
+        private void Awake()
+        {
+            _playerAnimator = new(_animator);
+        }
 
         private void OnEnable()
         {
+            _moveSpeed = _baseSpeed;
             _moveAction.Enable();
+        }
+
+        private void OnDisable()
+        {
+            _moveAction.Disable();
+            ResetPlayer();
         }
 
         private void Update()
@@ -42,26 +53,27 @@ namespace Assets.MyLearnProject.Scripts
                 MovePlayer();
             }
 
-            KeepPlayerInBounds();
+            KeepPlayerInBounds(_xBound, _zBound);
         }
 
         private IEnumerator SpeedUpRoutine()
         {
-            _moveSpeed *= _speedModifier;
+            _particleSystem.Play();
+            _moveSpeed = _baseSpeed * _speedModifier;
             yield return new WaitForSeconds(_speedUpDuration);
-            _moveSpeed /= _speedModifier;
+            _moveSpeed = _baseSpeed;
             _speedUpRoutine = null;
+            _particleSystem.Stop();
         }
 
         private void MovePlayer()
         {
-          
             Vector2 inputVector = _moveAction.ReadValue<Vector2>().normalized;
             Vector3 moveVector = new(inputVector.x, 0, inputVector.y);
 
             if (moveVector != Vector3.zero)
             {
-                _animator.SetBool(IsWalkingHash, true);
+                _playerAnimator.SetWalkAnimation(true);
                 Quaternion targetRotation = Quaternion.LookRotation(moveVector);
                 transform.rotation = Quaternion.Slerp(transform.rotation, targetRotation, _turnSpeed * Time.deltaTime);
 
@@ -69,71 +81,86 @@ namespace Assets.MyLearnProject.Scripts
             }
             else
             {
-                _animator.SetBool(IsWalkingHash, false);
+                _playerAnimator.SetWalkAnimation(false);
             }
         }
 
-        private void KeepPlayerInBounds()
+        private void KeepPlayerInBounds(float xBound, float zBound)
         {
-            if (transform.position.x > _leftBound)
-            {
-                transform.position = new(_leftBound, transform.position.y, transform.position.z);
-            }
-            if (transform.position.x < -_leftBound)
-            {
-                transform.position = new(-_leftBound, transform.position.y, transform.position.z);
-            }
-            if (transform.position.z > _forwardBound)
-            {
-                transform.position = new(transform.position.x, transform.position.y, _forwardBound);
-            }
-            if (transform.position.z < -_forwardBound)
-            {
-                transform.position = new(transform.position.x, transform.position.y, -_forwardBound);
-            }
+            transform.position = new(Mathf.Clamp(transform.position.x, -xBound, xBound),
+                transform.position.y,
+                Mathf.Clamp(transform.position.z, -zBound, zBound));
         }
 
         private void OnTriggerEnter(Collider other)
         {
-            if(other.TryGetComponent(out Heart heart))
+            if (!isActiveAndEnabled) { return; }
+
+            if (other.TryGetComponent(out PopUp popUp))
             {
-                _audio.PlayOneShot(heart.PickUpSound, heart.Volume);
-                heart.Use();
-                HeartIsPicked?.Invoke();
+                PickUpPopUp(popUp);
             }
 
-            if (other.TryGetComponent(out SpeedUp speedUp))
+            if (other.TryGetComponent(out Enemy enemy))
             {
-                _audio.PlayOneShot(speedUp.PickUpSound,speedUp.Volume);
-                speedUp.Use();
-                _speedUpRoutine ??= StartCoroutine(SpeedUpRoutine());
+                Attack(enemy);
             }
+        }
 
-            if (other.TryGetComponent(out Scull scull))
+        private void PickUpPopUp(PopUp popUp)
+        {
+            popUp.Use();
+            _audioSystem.PlaySoundEffect(popUp.PickUpSound, popUp.Volume);
+
+            switch (popUp)
             {
-                _audio.PlayOneShot(scull.PickUpSound,scull.Volume);
-                scull.Use();
-                ScullIsPicked?.Invoke();
+                case Heart:
+                    HeartIsPicked?.Invoke();
+                    break;
+                case Skull:
+                    SkullIsPicked?.Invoke();
+                    break;
+                case SpeedUp:
+                    _speedUpRoutine ??= StartCoroutine(SpeedUpRoutine());
+                    break;
             }
+        }
 
-            if (other.TryGetComponent(out Enemy enemy)&& !_isAttacking)
+        private void Attack(Enemy enemy)
+        {
+            if (_isAttacking) { return; }
+
+            _audioSystem.PlayAttackEffect();
+            _isAttacking = true;
+            TurnTo(enemy.transform);
+            _playerAnimator.SetAttackAnimation();
+            enemy.Die();
+            Invoke(nameof(ChangeAttackState), _attackClip.length);
+        }
+
+        private void TurnTo(Transform target)
+        {
+            Vector3 lookDirection = target.position - transform.position;
+            lookDirection.y = 0;
+
+            if (lookDirection != Vector3.zero)
             {
-                _audio.PlayOneShot(_hitAudio);
-                _isAttacking = true;
-                Vector3 lookDirection = (enemy.transform.position - transform.position).normalized;
-                lookDirection.y = 0;
                 transform.rotation = Quaternion.LookRotation(lookDirection);
-
-                _animator.SetBool(IsWalkingHash, false);
-                _animator.SetTrigger(IsAttackingHash);
-                enemy.Die();
-                Invoke(nameof(ChangeAttackState), _animationDuration);
             }
         }
 
         private void ChangeAttackState()
         {
             _isAttacking = false;
+        }
+
+        private void ResetPlayer()
+        {
+            CancelInvoke();
+            StopAllCoroutines();
+            _speedUpRoutine = null;
+            ChangeAttackState();
+            _playerAnimator.ResetAttackAnimation();
         }
     }
 }
